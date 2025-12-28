@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from 'react'
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useConnect, useAccount, useDisconnect, useWriteContract, useWaitForTransactionReceipt, usePublicClient } from 'wagmi'
 import { Wallet, Receipt, LogOut, Loader2, ExternalLink, Coins, RefreshCw, Key, ShieldCheck, Download, Twitter, AlertCircle, ArrowLeft, Copy, Check, Link } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -45,10 +45,39 @@ export default function App() {
   const [selectedToken] = useState<string>(CONFIG.DEFAULT_TOKENS[0].address)
 
   const [balances, setBalances] = useState<Record<string, string>>({})
-  const [userBills, setUserBills] = useState<any[]>([])
+  const [userBills, setUserBills] = useState<Array<{
+    id: bigint;
+    creator: string;
+    description: string;
+    token: string;
+    totalAmount: bigint;
+    amountPerPerson: bigint;
+    totalPeople: bigint;
+    paidCount: bigint;
+    active: boolean;
+    hash?: string;
+  }>>([])
   const [isFetchingBills, setIsFetchingBills] = useState(false)
-  const [lastReceiptData, setLastReceiptData] = useState<any>(null)
-  const [pendingBillData, setPendingBillData] = useState<any>(null)
+  const [lastReceiptData, setLastReceiptData] = useState<{
+    hash: string;
+    billId: number | string;
+    blockNumber: string;
+    sender: string;
+    date: string;
+    time: string;
+    amount: string;
+    perPerson: string;
+    people: number;
+    token: string;
+    desc: string;
+  } | null>(null)
+  const [pendingBillData, setPendingBillData] = useState<{
+    desc: string;
+    amount: string;
+    perPerson: string;
+    people: number;
+    tokenSymbol: string;
+  } | null>(null)
 
   // Contract Interactions
   const { writeContract, data: hash, isPending: isTxPending, error: writeError, reset: resetWrite } = useWriteContract()
@@ -60,7 +89,7 @@ export default function App() {
   const [isFauceting, setIsFauceting] = useState(false)
   const [faucetSuccess, setFaucetSuccess] = useState(false)
 
-  const fetchAllBalances = async () => {
+  const fetchAllBalances = useCallback(async () => {
     if (!address || !publicClient) return
     const newBalances: Record<string, string> = {}
     for (const token of CONFIG.DEFAULT_TOKENS) {
@@ -75,9 +104,9 @@ export default function App() {
       } catch (e) { console.error(e) }
     }
     setBalances(newBalances)
-  }
+  }, [address, publicClient])
 
-  const fetchRecentBills = async () => {
+  const fetchRecentBills = useCallback(async () => {
     if (!address || !publicClient) return
     setIsFetchingBills(true)
     try {
@@ -87,32 +116,43 @@ export default function App() {
         functionName: 'billCount',
       }) as bigint
 
-      const bills: any[] = []
+      const bills: Array<{
+        id: bigint;
+        creator: string;
+        description: string;
+        token: string;
+        totalAmount: bigint;
+        amountPerPerson: bigint;
+        totalPeople: bigint;
+        paidCount: bigint;
+        active: boolean;
+        hash?: string;
+      }> = []
       const start = Number(count)
       const end = Math.max(1, start - 10) // Get last 10 bills
 
       for (let i = start; i >= end; i--) {
         try {
-          const raw: any = await publicClient.readContract({
+          const raw = await publicClient.readContract({
             address: CONFIG.CONTRACT_ADDRESS,
             abi: BillSplitterABI,
             functionName: 'bills',
             args: [BigInt(i)]
-          })
+          }) as unknown as [bigint, string, string, string, bigint, bigint, bigint, bigint, boolean]
 
           if (raw) {
             // Normalize: Mapping getters can return arrays or objects depending on the ABI/Viem version
             // We force a robust conversion here
             const billData = (Array.isArray(raw) || typeof raw === 'object') ? {
-              id: raw[0] ?? (raw as any).id,
-              creator: raw[1] ?? (raw as any).creator,
-              description: raw[2] ?? (raw as any).description,
-              token: raw[3] ?? (raw as any).token,
-              totalAmount: raw[4] ?? (raw as any).totalAmount,
-              amountPerPerson: raw[5] ?? (raw as any).amountPerPerson,
-              totalPeople: raw[6] ?? (raw as any).totalPeople,
-              paidCount: raw[7] ?? (raw as any).paidCount,
-              active: raw[8] ?? (raw as any).active
+              id: raw[0] ?? (raw as unknown as { id: bigint }).id,
+              creator: raw[1] ?? (raw as unknown as { creator: string }).creator,
+              description: raw[2] ?? (raw as unknown as { description: string }).description,
+              token: raw[3] ?? (raw as unknown as { token: string }).token,
+              totalAmount: raw[4] ?? (raw as unknown as { totalAmount: bigint }).totalAmount,
+              amountPerPerson: raw[5] ?? (raw as unknown as { amountPerPerson: bigint }).amountPerPerson,
+              totalPeople: raw[6] ?? (raw as unknown as { totalPeople: bigint }).totalPeople,
+              paidCount: raw[7] ?? (raw as unknown as { paidCount: bigint }).paidCount,
+              active: raw[8] ?? (raw as unknown as { active: boolean }).active
             } : raw;
 
             if (billData.creator && billData.creator !== '0x0000000000000000000000000000000000000000') {
@@ -121,12 +161,12 @@ export default function App() {
                   address: CONFIG.CONTRACT_ADDRESS,
                   abi: BillSplitterABI,
                   eventName: 'BillCreated',
-                  // @ts-ignore
+                  // @ts-expect-error - args type mismatch in viem
                   args: { billId: billData.id },
                   fromBlock: 0n
                 });
                 if (logs.length > 0) {
-                  billData.hash = logs[0].transactionHash;
+                  (billData as typeof billData & { hash: string }).hash = logs[0].transactionHash;
                 }
               } catch (e) {
                 console.log("Error fetching logs for bill", billData.id, e);
@@ -138,7 +178,7 @@ export default function App() {
       }
       setUserBills(bills)
     } catch (e) { console.error(e) } finally { setIsFetchingBills(false) }
-  }
+  }, [address, publicClient])
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -155,7 +195,7 @@ export default function App() {
       fetchRecentBills()
       setShowAuthOptions(false)
     }
-  }, [isConnected, address])
+  }, [isConnected, address, fetchAllBalances, fetchRecentBills])
 
   useEffect(() => {
     if (isSuccess && txReceipt && pendingBillData) {
@@ -163,7 +203,7 @@ export default function App() {
         hash: txReceipt.transactionHash,
         billId: parseInt(txReceipt.logs[0]?.topics[1] || '0', 16) || 'N/A', // Extracting ID from BillCreated event
         blockNumber: txReceipt.blockNumber.toString(),
-        sender: address,
+        sender: address || '',
         date: new Date().toLocaleDateString(),
         time: new Date().toLocaleTimeString(),
         amount: pendingBillData.amount,
@@ -181,14 +221,14 @@ export default function App() {
       fetchRecentBills()
       fetchAllBalances()
     }
-  }, [isSuccess, txReceipt, pendingBillData, address, view])
+  }, [isSuccess, txReceipt, pendingBillData, address, view, fetchRecentBills, fetchAllBalances])
 
   const handleFaucet = async () => {
     if (!address || !publicClient) return
     setIsFauceting(true)
     setFaucetSuccess(false)
     try {
-      // @ts-ignore
+      // @ts-expect-error - tempo_fundAddress is a custom RPC method
       await publicClient.request({ method: 'tempo_fundAddress', params: [address] })
       setFaucetSuccess(true)
       setTimeout(() => fetchAllBalances(), 2000)
@@ -262,10 +302,10 @@ export default function App() {
         abi: BillSplitterABI,
         functionName: 'bills',
         args: [billId]
-      }) as unknown as any[]
+      }) as unknown as [bigint, string, string, string, bigint, bigint, bigint, bigint, boolean]
 
-      const token = (Array.isArray(bill) ? bill[3] : (bill as any).token) as `0x${string}`
-      const amount = (Array.isArray(bill) ? bill[5] : (bill as any).amountPerPerson) as bigint
+      const token = (Array.isArray(bill) ? bill[3] : (bill as unknown as { token: string }).token) as `0x${string}`
+      const amount = (Array.isArray(bill) ? bill[5] : (bill as unknown as { amountPerPerson: bigint }).amountPerPerson) as bigint
 
       console.log("PAYMENT SYNC:", { billId: billId.toString(), token, amount: amount.toString() });
 
@@ -341,7 +381,7 @@ export default function App() {
         args: [cleanDesc, tokenAddress, amountBigInt, peopleBigInt],
         gas: 500000n,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Frontend Pre-flight Error:', err);
     }
   }
@@ -416,7 +456,7 @@ export default function App() {
                 <div className="flex-col gap-4 flex">
                   <button onClick={() => {
                     const passkey = connectors.find(c => c.id === 'webAuthn')
-                    // @ts-ignore
+                    // @ts-expect-error - webAuthn connector capabilities
                     if (passkey) connect({ connector: passkey, capabilities: { type: 'sign-up' } })
                   }} className="primary-button">Create Passkey Account</button>
                   <button onClick={() => setShowAuthOptions(true)} className="secondary-button">Other Login Options</button>
@@ -513,9 +553,11 @@ export default function App() {
                                   <div className="flex items-center gap-2">
                                     <button
                                       onClick={() => {
-                                        navigator.clipboard.writeText(bill.hash)
-                                        setCopied(true)
-                                        setTimeout(() => setCopied(false), 2000)
+                                        if (bill.hash) {
+                                          navigator.clipboard.writeText(bill.hash)
+                                          setCopied(true)
+                                          setTimeout(() => setCopied(false), 2000)
+                                        }
                                       }}
                                       className="ghost-button"
                                       style={{ padding: '4px', borderRadius: '6px' }}
@@ -703,15 +745,15 @@ export default function App() {
                     const fetchDetails = async () => {
                       if (!publicClient) return
                       try {
-                        const raw: any = await publicClient.readContract({
+                        const raw = await publicClient.readContract({
                           address: CONFIG.CONTRACT_ADDRESS,
                           abi: BillSplitterABI,
                           functionName: 'bills',
                           args: [selectedBillId]
-                        })
+                        }) as unknown as [bigint, string, string, string, bigint, bigint, bigint, bigint, boolean]
                         const bill = Array.isArray(raw) ? {
                           description: raw[2], amountPerPerson: raw[5], active: raw[8]
-                        } : raw
+                        } : raw as unknown as { description: string; amountPerPerson: bigint; active: boolean }
 
                         const descEl = document.getElementById('bill-desc-display')
                         const amtEl = document.getElementById('bill-amount-display')
